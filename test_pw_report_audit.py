@@ -11,13 +11,13 @@ import zipfile
 import pw_report_audit as audit
 
 
-def html(*paths, detail=True, trace=False):
+def html(*paths, detail=True, trace=False, results=None):
     buf = io.BytesIO()
     items = [dict(body="PRIVATE")] + [dict(path=p) for p in paths]
     if trace:
         for item in items[1:]:
             item.update(name="trace", contentType="application/zip")
-    group = dict(fileId="unit", tests=[dict(results=[dict(attachments=items)])])
+    group = dict(fileId="unit", tests=[dict(results=results or [dict(attachments=items)])])
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("report.json", json.dumps(dict(files=[group])))
         if detail:
@@ -42,6 +42,32 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn(b"PRIVATE", p.stdout + p.stderr)
         if status != 2:
             return json.loads(p.stdout)
+
+    def test_retries(self):
+        results = [dict(status=s, attachments=[]) for s in
+                   ("failed", "passed", "skipped", "timedOut", "interrupted")]
+        self.index.write_bytes(html(results=results))
+        out = self.cli(1, self.folder, "--require-on-failure", "trace",
+                       "--require-on-failure", "trace", "--show-paths")
+        self.assertEqual(out["failed_attempts"], 2)
+        self.assertEqual(out["issues"], {"no-trace": 2})
+        self.assertEqual([r["position"] for r in out["examples"]], [[1, 1, 1], [1, 1, 4]])
+        self.assertNotIn("path", out["examples"][0])
+        self.assertNotIn("failed_attempts", self.cli(0, self.folder))
+
+    def test_reference_and_file_are_distinct(self):
+        items = [dict(name="video", contentType="video/webm", path="data/absent"),
+                 dict(name="screenshot", contentType="image/png", body="PRIVATE"),
+                 dict(name="trace", contentType="text/plain", path="data/x")]
+        self.index.write_bytes(html(results=[dict(status="failed", attachments=items)]))
+        out = self.cli(1, self.folder, "--require-on-failure", "video",
+                       "--require-on-failure", "screenshot", "--require-on-failure", "trace")
+        self.assertEqual(out["issues"], {"missing": 2, "no-screenshot": 1, "no-trace": 1})
+
+    def test_status_required(self):
+        self.index.write_bytes(html())
+        self.cli(2, self.folder, "--require-on-failure", "video")
+        self.cli(2, self.folder, "--require-on-failure", "other")
 
     def test_inline(self):
         self.index.write_bytes(html())

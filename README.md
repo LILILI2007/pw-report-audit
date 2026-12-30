@@ -58,6 +58,35 @@ references. Exit 2 means a usage, input or format error. For CI,
 run after report generation and packaging, before sharing. A failing
 test can still produce a complete report.
 
+## Require evidence for failed attempts
+
+Recording a video does not always attach it to the report
+([Playwright #33720](https://github.com/microsoft/playwright/issues/33720)).
+Use this optional policy when every failure should have evidence.
+
+```sh
+python pw_report_audit.py ../report.zip --require-on-failure screenshot --require-on-failure trace --traces
+```
+
+Repeat the flag for any combination of these exact attachment names and
+media types. Each must have a nonempty file path.
+
+* `screenshot` accepts image/png or image/jpeg
+* `video` accepts video/webm or video/mp4
+* `trace` accepts application/zip
+
+The JSON adds `required` and `failed_attempts`. Each result with status
+`failed` or `timedOut` counts, including expected failures and attempts
+that pass on retry. Passed, skipped and interrupted attempts are excluded.
+A missing or unknown status is an input error in this mode. If your policy
+records only on the first retry, this check will flag other failures.
+
+A missing reference produces `no-screenshot`, `no-video` or `no-trace` with
+a three-number position (file group, test, attempt). A reference to a
+missing file still produces `missing` with the attachment number as well.
+Custom names and inline bodies do not satisfy this policy. This check does
+not decode images or videos. Add `--traces` to inspect trace contents.
+
 ## Check traces that exist but have no events
 
 A trace ZIP can contain only metadata after a recording failure. See

@@ -48,7 +48,11 @@ def unique(archive):
     return index
 
 
-def unpack_report(html):
+TYPES = {"trace": ("application/zip",), "screenshot": ("image/png", "image/jpeg"),
+         "video": ("video/webm", "video/mp4")}
+
+
+def unpack_report(html, required=()):
     ensure(html.count(MARKER) + html.count(LEGACY) == 1)
     marker, delimiter = (MARKER, b"<") if MARKER in html else (LEGACY, b'"')
     payload, end, _ = html.partition(marker)[2].partition(delimiter)
@@ -80,7 +84,20 @@ def unpack_report(html):
             ensure(len(tests) == len(array(group, "tests")))
             for test_no, test in enumerate(tests, 1):
                 for result_no, result in enumerate(array(test, "results"), 1):
-                    for number, item in enumerate(array(result, "attachments"), 1):
+                    attachments = array(result, "attachments")
+                    if required:
+                        status = result["status"]
+                        ensure(status in ("passed", "failed", "timedOut", "skipped", "interrupted"))
+                    if required and status in ("failed", "timedOut"):
+                        missing = set(required)
+                        for item in attachments:
+                            ensure(isinstance(item, dict))
+                            for kind in required:
+                                if (item.get("path") and item.get("name") == kind
+                                        and item.get("contentType") in TYPES[kind]):
+                                    missing.discard(kind)
+                        yield (file_no, test_no, result_no), None, sorted(missing)
+                    for number, item in enumerate(attachments, 1):
                         ensure(isinstance(item, dict))
                         if "path" in item:
                             ensure(isinstance(item["path"], str))
@@ -179,7 +196,7 @@ def check_trace(path, prefix, name, archive):
         return "invalid-trace"
 
 
-def audit(path, prefix="", show_paths=False, traces=False):
+def audit(path, prefix="", show_paths=False, traces=False, required=()):
     ensure(not prefix or (prefix.endswith("/") and safe_path(prefix[:-1])))
     if path.is_dir():
         ensure(not prefix)
@@ -190,15 +207,25 @@ def audit(path, prefix="", show_paths=False, traces=False):
         archive = None
         if traces and not path.is_dir():
             archive = stack.enter_context(zipfile.ZipFile(path))
-        return inspect_results(html, lookup, path, prefix, show_paths, traces, archive)
+        return inspect_results(html, lookup, path, prefix, show_paths, traces, archive, required)
 
 
-def inspect_results(html, lookup, path, prefix, show_paths, traces, archive):
+def inspect_results(html, lookup, path, prefix, show_paths, traces, archive, required):
     counts = collections.Counter()
     checked = {}
     examples = []
     trace_results = {}
-    for position, name, is_trace in unpack_report(html):
+    failed = 0
+    for position, name, detail in unpack_report(html, required):
+        if name is None:
+            failed += 1
+            for kind in detail:
+                issue = "no-" + kind
+                counts[issue] += 1
+                if len(examples) < 50:
+                    examples.append(dict(issue=issue, position=position))
+            continue
+        is_trace = detail
         if name not in checked:
             checked[name] = lookup(name) if safe_path(name) else "nonportable"
         issue = checked[name]
@@ -214,6 +241,9 @@ def inspect_results(html, lookup, path, prefix, show_paths, traces, archive):
                     row["path"] = name
                 examples.append(row)
     result = dict(files=len(checked), issues=counts, examples=examples)
+    if required:
+        result["failed_attempts"] = failed
+        result["required"] = sorted(set(required))
     if traces:
         result["traces_checked"] = len(trace_results)
     return result
@@ -225,9 +255,11 @@ def main():
     parser.add_argument("--prefix", default="", help="exact ZIP folder including trailing slash")
     parser.add_argument("--show-paths", action="store_true", help="include local paths in examples")
     parser.add_argument("--traces", action="store_true", help="check attached trace ZIP event streams")
+    parser.add_argument("--require-on-failure", choices=sorted(TYPES), action="append", default=[],
+                        help="require a file reference on each failed or timed out attempt (repeatable)")
     args = parser.parse_args()
     try:
-        result = audit(args.source, args.prefix, args.show_paths, args.traces)
+        result = audit(args.source, args.prefix, args.show_paths, args.traces, set(args.require_on_failure))
     except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile,
             OverflowError, zlib.error):
         print("Cannot inspect report. Check index.html, ZIP prefix, format and limits.", file=sys.stderr)
