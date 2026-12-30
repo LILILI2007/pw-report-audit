@@ -1,0 +1,76 @@
+# PW Report Audit
+
+Check the Playwright HTML report you are about to send. An index page
+can open even when the screenshots it references never made it into the
+ZIP. See [Playwright #43771](https://github.com/microsoft/playwright/issues/43771).
+
+This offline CLI reads the embedded report metadata and compares each
+file-backed result attachment with the actual folder or ZIP listing.
+It does not execute report JavaScript, extract files, read attachment
+contents or contact remote servers.
+
+## Get started
+
+Download and unpack the source ZIP from Releases. Use Python 3.9 or
+newer. There are no pip packages to install. From the source directory,
+replace the example paths with your report location.
+
+```sh
+python pw_report_audit.py ../playwright-report
+python pw_report_audit.py ../report.zip
+python pw_report_audit.py ../download.zip --prefix playwright-report/
+```
+
+The first command expects a directory containing `index.html`. The second
+expects it at the ZIP root. For nested reports use the third form with
+the exact directory prefix, including the final slash. To verify your
+installation without a Playwright project, run `python -B -m unittest -v`.
+
+## Read the result
+
+For example, when one attachment has been left out, the CLI can print
+the following JSON and exit 1.
+
+```json
+{"files":1,"issues":{"missing":1},"examples":[{"issue":"missing","position":[1,2,1,3]}]}
+```
+
+The position means file group 1, test 2, result 1, attachment 3. All
+numbers start at one and include inline attachments in the ordering.
+`files` counts distinct referenced path strings. Issue totals count
+references, including repeated uses. The first 50 examples are shown.
+Use `--show-paths` locally to include supported relative paths. Review
+them for sensitive information before sharing.
+
+* **missing** or **case** — restore the file and match the original
+  spelling exactly, including directory names. Repackage the entire
+  report, then rerun the check against the delivered ZIP.
+* **nonportable** — check for custom attachment URLs or unsupported
+  paths. Only relative slash-separated names using ASCII letters,
+  digits, dots, underscores, plus and hyphen are checked. Paths over
+  4096 characters and components ending in dots are rejected.
+* **link**, **not-directory** or **not-file** — use ordinary files
+  and directories. ZIP members marked as links or encrypted are not
+  accepted as regular attachments.
+
+Exit 0 means no detected issues, including reports with no file
+references. Exit 2 means a usage, input or format error. For CI,
+run after report generation and packaging, before sharing. A failing
+test can still produce a complete report.
+
+## Scope
+
+Tested locally on Windows with HTML reports from Playwright Test
+1.52.0 and 1.66.1. The reader recognizes the inline script assignment
+and template forms of the Base64 report ZIP seen in those versions.
+It follows the file IDs in report.json to the detailed result records.
+Report internals can change. Inline bodies and unreferenced files are
+ignored. This checks attachment presence only. It cannot verify content,
+rendering, trace viewer assets, remote URLs or archive extraction safety.
+
+Use trusted reports on a quiet filesystem. Limits are 64 MiB for
+index.html, 64 MiB total for the JSON entries read and 100,000 entries
+per ZIP. Duplicate member names are rejected. Parsing and directory
+indexes can require more memory than the compressed input size.
+
+MIT licensed. Independent project.
