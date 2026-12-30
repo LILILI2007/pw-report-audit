@@ -115,6 +115,29 @@ A test-only stream can pass even when browser events are absent.
 This cannot establish completeness, inspect network resources or
 guarantee playback. Trace data can be sensitive. Keep it private.
 
+## Require recorded frames in attached traces
+
+```sh
+python pw_report_audit.py report.zip --require-frames --require-on-failure trace
+```
+
+Use this when you expect a filmstrip. [Playwright #43591](https://github.com/microsoft/playwright/issues/43591)
+illustrates a trace with no screencast frames. The flag includes --traces
+and checks each attached trace independently. It does not require any
+trace attachments by itself. Add --require-on-failure trace as above to
+also catch failed attempts with no trace reference.
+
+* **no-trace-frames** means events exist, but none is a screencast-frame.
+  Check screenshot recording and whether the test opened a visible page.
+  API-only tests and intentionally disabled screenshots can trigger this.
+* **missing-trace-frame** means a referenced image is absent, empty or
+  not a regular unencrypted entry. Compare the trace ZIP with the original.
+  The issue counts affected attachment occurrences, not missing images.
+* Missing or unsupported frame locators give **invalid-trace**.
+  Tested with Chromium traces using Playwright Test 1.52.0 (resources/
+  plus sha1) and 1.66.1 (file). This checks ZIP metadata only. It does
+  not decode images, check every page has frames or verify continuity.
+
 ## Scope
 
 Tested locally on Windows with HTML reports from Playwright Test

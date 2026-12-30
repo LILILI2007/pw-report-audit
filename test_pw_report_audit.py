@@ -124,6 +124,45 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.cli(1, self.archive)["issues"],
                          {"not-file": 1, "missing": 1, "case": 1})
 
+    def frames(self, events, files=()):
+        name = "data/PRIVATE.zip"
+        self.index.write_bytes(html(name, trace=True))
+        with zipfile.ZipFile(self.folder / name, "w") as z:
+            z.writestr("0.trace", "\n".join(json.dumps(e) for e in events))
+            for key, data in files:
+                z.writestr(key, data)
+
+    def test_no_frames(self):
+        self.frames([dict(type="before")])
+        self.cli(0, self.folder, "--traces")
+        output = self.cli(1, self.folder, "--require-frames")
+        self.assertEqual(output["issues"], {"no-trace-frames": 1})
+
+    def test_frame_formats(self):
+        self.frames([dict(type="screencast-frame", sha1="page@old.jpeg"),
+                     dict(type="screencast-frame", file="screencast/page@new.jpeg")],
+                    [("resources/page@old.jpeg", b"x"), ("screencast/page@new.jpeg", b"x")])
+        self.assertEqual(self.cli(0, self.folder, "--require-frames")["traces_checked"], 1)
+
+    def test_missing_frame(self):
+        self.frames([dict(type="screencast-frame", file="PRIVATE"),
+                     dict(type="screencast-frame", sha1="a"),
+                     dict(type="screencast-frame", sha1="b")],
+                    [("resources/a", b"x"), ("resources/b", b"")])
+        output = self.cli(1, self.folder, "--require-frames")
+        self.assertEqual(output["issues"], {"missing-trace-frame": 1})
+
+    def test_frame_invalid(self):
+        for value in (None, "../x", [1], "/a", "a\\b"):
+            self.frames([dict(type="screencast-frame", file=value)])
+            self.assertEqual(self.cli(1, self.folder, "--require-frames")["issues"],
+                             {"invalid-trace": 1})
+
+    def test_frame_no_events(self):
+        self.frames([dict(type="context-options")])
+        self.assertEqual(self.cli(1, self.folder, "--require-frames")["issues"],
+                         {"no-trace-events": 1})
+
     def test_traces(self):
         name = "data/PRIVATE.zip"
         self.index.write_bytes(html(name, name, trace=True))
