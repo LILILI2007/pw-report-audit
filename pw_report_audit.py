@@ -2,6 +2,7 @@
 import argparse
 import base64
 import collections
+from contextlib import ExitStack
 import io
 import json
 from pathlib import Path
@@ -83,7 +84,8 @@ def unpack_report(html):
                         ensure(isinstance(item, dict))
                         if "path" in item:
                             ensure(isinstance(item["path"], str))
-                            yield (file_no, test_no, result_no, number), item["path"]
+                            is_trace = item.get("name") == "trace" and item.get("contentType") == "application/zip"
+                            yield (file_no, test_no, result_no, number), item["path"], is_trace
                         else:
                             ensure("body" in item)
 
@@ -138,20 +140,72 @@ def zipped_files(path, prefix):
     return html, lookup
 
 
-def audit(path, prefix="", show_paths=False):
+def trace_issue(data):
+    """Read only event streams inside a bounded in-memory archive."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        index = unique(archive)
+        streams = [entry for name, entry in index.items() if name.endswith(".trace")]
+        if sum(entry.file_size for entry in streams) > LIMIT:
+            return "trace-limit"
+        events = False
+        for entry in streams:
+            ensure(plain(entry))
+            with archive.open(entry) as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    event = json.loads(line.decode("utf-8"))
+                    ensure(isinstance(event, dict) and isinstance(event.get("type"), str))
+                    if event["type"] and event["type"] != "context-options":
+                        events = True
+        return None if events else "no-trace-events"
+
+
+def check_trace(path, prefix, name, archive):
+    try:
+        if archive is None:
+            target = path / name
+            if target.stat().st_size > LIMIT:
+                return "trace-limit"
+            with target.open("rb") as stream:
+                return trace_issue(read_limited(stream))
+        member = archive.getinfo(prefix + name)
+        if member.file_size > LIMIT:
+            return "trace-limit"
+        with archive.open(member) as stream:
+            return trace_issue(read_limited(stream))
+    except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile,
+            OverflowError, zlib.error):
+        return "invalid-trace"
+
+
+def audit(path, prefix="", show_paths=False, traces=False):
     ensure(not prefix or (prefix.endswith("/") and safe_path(prefix[:-1])))
     if path.is_dir():
         ensure(not prefix)
         html, lookup = local_files(path)
     else:
         html, lookup = zipped_files(path, prefix)
+    with ExitStack() as stack:
+        archive = None
+        if traces and not path.is_dir():
+            archive = stack.enter_context(zipfile.ZipFile(path))
+        return inspect_results(html, lookup, path, prefix, show_paths, traces, archive)
+
+
+def inspect_results(html, lookup, path, prefix, show_paths, traces, archive):
     counts = collections.Counter()
     checked = {}
     examples = []
-    for position, name in unpack_report(html):
+    trace_results = {}
+    for position, name, is_trace in unpack_report(html):
         if name not in checked:
             checked[name] = lookup(name) if safe_path(name) else "nonportable"
         issue = checked[name]
+        if traces and is_trace and not issue:
+            if name not in trace_results:
+                trace_results[name] = check_trace(path, prefix, name, archive)
+            issue = trace_results[name]
         if issue:
             counts[issue] += 1
             if len(examples) < 50:
@@ -159,7 +213,10 @@ def audit(path, prefix="", show_paths=False):
                 if show_paths and issue != "nonportable":
                     row["path"] = name
                 examples.append(row)
-    return dict(files=len(checked), issues=counts, examples=examples)
+    result = dict(files=len(checked), issues=counts, examples=examples)
+    if traces:
+        result["traces_checked"] = len(trace_results)
+    return result
 
 
 def main():
@@ -167,9 +224,10 @@ def main():
     parser.add_argument("source", type=Path, help="report directory or ZIP archive")
     parser.add_argument("--prefix", default="", help="exact ZIP folder including trailing slash")
     parser.add_argument("--show-paths", action="store_true", help="include local paths in examples")
+    parser.add_argument("--traces", action="store_true", help="check attached trace ZIP event streams")
     args = parser.parse_args()
     try:
-        result = audit(args.source, args.prefix, args.show_paths)
+        result = audit(args.source, args.prefix, args.show_paths, args.traces)
     except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile,
             OverflowError, zlib.error):
         print("Cannot inspect report. Check index.html, ZIP prefix, format and limits.", file=sys.stderr)

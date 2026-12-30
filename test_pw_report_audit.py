@@ -11,9 +11,12 @@ import zipfile
 import pw_report_audit as audit
 
 
-def html(*paths, detail=True):
+def html(*paths, detail=True, trace=False):
     buf = io.BytesIO()
     items = [dict(body="PRIVATE")] + [dict(path=p) for p in paths]
+    if trace:
+        for item in items[1:]:
+            item.update(name="trace", contentType="application/zip")
     group = dict(fileId="unit", tests=[dict(results=[dict(attachments=items)])])
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("report.json", json.dumps(dict(files=[group])))
@@ -94,6 +97,35 @@ class ReportTests(unittest.TestCase):
             z.writestr("data/z", b"")
         self.assertEqual(self.cli(1, self.archive)["issues"],
                          {"not-file": 1, "missing": 1, "case": 1})
+
+    def test_traces(self):
+        name = "data/PRIVATE.zip"
+        self.index.write_bytes(html(name, name, trace=True))
+        trace = self.folder / name
+        self.assertEqual(self.cli(1, self.folder, "--traces")["traces_checked"], 0)
+        trace.write_bytes(b"PRIVATE")
+        self.cli(0, self.folder)
+        self.assertEqual(self.cli(1, self.folder, "--traces")["issues"], {"invalid-trace": 2})
+        for member, content, issue in [
+            ("trace.stacks", b"PRIVATE", "no-trace-events"),
+            ("0.trace", b'{"type":"context-options"}\n', "no-trace-events"),
+            ("test.trace", b'{"type":"before"}\nPRIVATE', "invalid-trace"),
+            ("test.trace", b'{"type":"before"}\n', None)
+        ]:
+            with zipfile.ZipFile(trace, "w") as z:
+                z.writestr(member, content)
+            result = self.cli(int(bool(issue)), self.folder, "--traces")
+            self.assertEqual(result["traces_checked"], 1)
+            self.assertEqual(result["issues"], {issue: 2} if issue else {})
+
+    def test_nested_trace(self):
+        name = "data/archive.zip"
+        for enabled in (True, False):
+            with zipfile.ZipFile(self.archive, "w") as z:
+                z.writestr("r/index.html", html(name, trace=enabled))
+                z.writestr("r/" + name, b"PRIVATE")
+            result = self.cli(int(enabled), self.archive, "--prefix", "r/", "--traces")
+            self.assertEqual(result["traces_checked"], int(enabled))
 
     def test_errors(self):
         for raw in [b"", html(detail=False), html() * 2, audit.MARKER + b"PRIVATE!<",

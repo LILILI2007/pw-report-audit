@@ -7,7 +7,7 @@ ZIP. See [Playwright #43771](https://github.com/microsoft/playwright/issues/4377
 This offline CLI reads the embedded report metadata and compares each
 file-backed result attachment with the actual folder or ZIP listing.
 It does not execute report JavaScript, extract files, read attachment
-contents or contact remote servers.
+contents by default or contact remote servers.
 
 ## Get started
 
@@ -58,6 +58,34 @@ references. Exit 2 means a usage, input or format error. For CI,
 run after report generation and packaging, before sharing. A failing
 test can still produce a complete report.
 
+## Check traces that exist but have no events
+
+A trace ZIP can contain only metadata after a recording failure. See
+[Playwright #42423](https://github.com/microsoft/playwright/issues/42423).
+Run the optional check locally on trusted reports.
+
+```sh
+python pw_report_audit.py ../playwright-report --traces
+python pw_report_audit.py ../download.zip --prefix playwright-report/ --traces
+```
+
+This also reads attachments named `trace` with type `application/zip`.
+It inspects each distinct accessible trace once (`traces_checked`).
+Ordinary attachments keep their presence checks. No traces is allowed.
+
+* **no-trace-events** means no `.trace` stream contains a typed JSON
+  event beyond context-options. Re-record the affected test in a fresh
+  context and check the downloaded report again.
+* **invalid-trace** means the trace could not be read as a supported
+  ZIP with newline-delimited JSON event objects. Compare with the
+  original recording before publishing.
+* **trace-limit** means the trace ZIP or its combined uncompressed
+  event streams exceed 64 MiB. Inspect large traces separately.
+
+A test-only stream can pass even when browser events are absent.
+This cannot establish completeness, inspect network resources or
+guarantee playback. Trace data can be sensitive. Keep it private.
+
 ## Scope
 
 Tested locally on Windows with HTML reports from Playwright Test
@@ -65,7 +93,7 @@ Tested locally on Windows with HTML reports from Playwright Test
 and template forms of the Base64 report ZIP seen in those versions.
 It follows the file IDs in report.json to the detailed result records.
 Report internals can change. Inline bodies and unreferenced files are
-ignored. This checks attachment presence only. It cannot verify content,
+ignored. The default checks attachment presence only. It cannot verify content,
 rendering, trace viewer assets, remote URLs or archive extraction safety.
 
 Use trusted reports on a quiet filesystem. Limits are 64 MiB for
