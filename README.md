@@ -138,6 +138,32 @@ also catch failed attempts with no trace reference.
   plus sha1) and 1.66.1 (file). This checks ZIP metadata only. It does
   not decode images, check every page has frames or verify continuity.
 
+## Check a bundled trace viewer
+
+A trace ZIP can be intact while the report is missing the JavaScript
+that opens it. Before publishing a report with local trace viewing, run
+
+```sh
+python pw_report_audit.py ../report.zip --viewer --traces
+```
+
+The independent --viewer flag requires trace/index.html, trace/snapshot.html
+and trace/sw.bundle.js even if no trace is attached. It reads the two HTML
+pages (64 MiB each) and checks their direct script sources, stylesheets
+and module preloads. Restore the full trace/ folder from the same run if
+anything is missing. Generated filenames can change between versions.
+
+viewer_checked counts distinct files checked, separate from attachments.
+Viewer examples have no attachment position. Use --show-paths locally.
+The viewer- prefix applies to file issues such as missing and case.
+viewer-empty means zero bytes. viewer-invalid means an unreadable or
+oversized HTML document, an index without an external script, or a reference
+outside the supported simple relative path format. Use this for standard
+local bundles only. The snapshot page reference to stall.js is ignored
+because Playwright 1.52.0 emits it without a corresponding file.
+Optional manifests, icons, module imports, service
+worker behavior, HTTP routing and browser rendering are outside this check.
+
 ## Scope
 
 Tested locally on Windows with HTML reports from Playwright Test
@@ -146,7 +172,7 @@ and template forms of the Base64 report ZIP seen in those versions.
 It follows the file IDs in report.json to the detailed result records.
 Report internals can change. Inline bodies and unreferenced files are
 ignored. The default checks attachment presence only. It cannot verify content,
-rendering, trace viewer assets, remote URLs or archive extraction safety.
+rendering, remote URLs or archive extraction safety.
 
 Use trusted reports on a quiet filesystem. Limits are 64 MiB for
 index.html, 64 MiB total for the JSON entries read and 100,000 entries

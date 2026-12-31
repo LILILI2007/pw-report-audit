@@ -3,6 +3,7 @@ import argparse
 import base64
 import collections
 from contextlib import ExitStack
+from html.parser import HTMLParser
 import io
 import json
 from pathlib import Path
@@ -220,7 +221,77 @@ def check_trace(path, prefix, name, archive, require_frames=False):
         return "invalid-trace"
 
 
-def audit(path, prefix="", show_paths=False, traces=False, required=(), require_frames=False):
+class ViewerPage(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.refs = set()
+        self.script = False
+        self.invalid = False
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "script" and "src" in fields:
+            self.script = True
+            ref = fields["src"]
+        elif tag == "link" and {"stylesheet", "modulepreload"}.intersection(
+                (fields.get("rel") or "").lower().split()):
+            ref = fields.get("href")
+        else:
+            return
+        ref = (ref or "").removeprefix("./")
+        if safe_path(ref):
+            self.refs.add("trace/" + ref)
+        else:
+            self.invalid = True
+
+
+def check_viewer(result, lookup, path, prefix, archive, show_paths):
+    pages = ("trace/index.html", "trace/snapshot.html")
+    assets = {"trace/sw.bundle.js"}
+    result["viewer_checked"] = 0
+
+    def record(name, reason):
+        issue = "viewer-" + reason
+        result["issues"][issue] += 1
+        if len(result["examples"]) < 50:
+            row = dict(issue=issue)
+            if show_paths:
+                row["path"] = name
+            result["examples"].append(row)
+
+    def present(name):
+        result["viewer_checked"] += 1
+        issue = lookup(name)
+        if not issue:
+            size = archive.getinfo(prefix + name).file_size if archive else (path / name).stat().st_size
+            if not size:
+                issue = "empty"
+        if issue:
+            record(name, issue)
+        return not issue
+
+    for name in pages:
+        if not present(name):
+            continue
+        parser = ViewerPage()
+        try:
+            with (archive.open(prefix + name) if archive else (path / name).open("rb")) as stream:
+                parser.feed(read_limited(stream).decode("utf-8-sig"))
+            parser.close()
+        except (ValueError, AssertionError):
+            record(name, "invalid")
+            continue
+        if parser.invalid or (name == pages[0] and not parser.script):
+            record(name, "invalid")
+        if name == "trace/snapshot.html":
+            # Playwright 1.52 emits this reference without shipping a file.
+            parser.refs.discard("trace/stall.js")
+        assets.update(parser.refs)
+    for name in sorted(assets.difference(pages)):
+        present(name)
+
+
+def audit(path, prefix="", show_paths=False, traces=False, required=(), require_frames=False, viewer=False):
     traces = traces or require_frames
     ensure(not prefix or (prefix.endswith("/") and safe_path(prefix[:-1])))
     if path.is_dir():
@@ -230,9 +301,12 @@ def audit(path, prefix="", show_paths=False, traces=False, required=(), require_
         html, lookup = zipped_files(path, prefix)
     with ExitStack() as stack:
         archive = None
-        if traces and not path.is_dir():
+        if (traces or viewer) and not path.is_dir():
             archive = stack.enter_context(zipfile.ZipFile(path))
-        return inspect_results(html, lookup, path, prefix, show_paths, traces, archive, required, require_frames)
+        result = inspect_results(html, lookup, path, prefix, show_paths, traces, archive, required, require_frames)
+        if viewer:
+            check_viewer(result, lookup, path, prefix, archive, show_paths)
+        return result
 
 
 def inspect_results(html, lookup, path, prefix, show_paths, traces, archive, required, require_frames):
@@ -281,13 +355,15 @@ def main():
     parser.add_argument("--show-paths", action="store_true", help="include local paths in examples")
     parser.add_argument("--require-frames", action="store_true",
                         help="include --traces and require screencast frames with files per attached trace")
+    parser.add_argument("--viewer", action="store_true",
+                        help="check the packaged trace viewer pages and direct local dependencies")
     parser.add_argument("--traces", action="store_true", help="check attached trace ZIP event streams")
     parser.add_argument("--require-on-failure", choices=sorted(TYPES), action="append", default=[],
                         help="require a file reference on each failed or timed out attempt (repeatable)")
     args = parser.parse_args()
     try:
         result = audit(args.source, args.prefix, args.show_paths, args.traces,
-                       set(args.require_on_failure), args.require_frames)
+                       set(args.require_on_failure), args.require_frames, args.viewer)
     except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile,
             OverflowError, zlib.error):
         print("Cannot inspect report. Check index.html, ZIP prefix, format and limits.", file=sys.stderr)

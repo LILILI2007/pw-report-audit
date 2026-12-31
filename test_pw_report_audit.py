@@ -43,6 +43,48 @@ class ReportTests(unittest.TestCase):
         if status != 2:
             return json.loads(p.stdout)
 
+    def viewer(self, markup):
+        self.index.write_bytes(html())
+        viewer = self.folder / "trace"
+        viewer.mkdir()
+        (viewer / "index.html").write_text(markup)
+        (viewer / "snapshot.html").write_text("<script>inline()</script>")
+        (viewer / "sw.bundle.js").write_text("worker")
+        return viewer
+
+    def test_viewer_assets(self):
+        viewer = self.viewer('<script src="./PRIVATE.js"></script><link rel="stylesheet" href="a.css">'
+                             '<link rel="modulepreload" href="./PRIVATE.js"><link rel="manifest" href="x">')
+        (viewer / "a.css").touch()
+        self.cli(0, self.folder)
+        result = self.cli(1, self.folder, "--viewer")
+        self.assertEqual(result["issues"], {"viewer-missing": 1, "viewer-empty": 1})
+        self.assertEqual(result["viewer_checked"], 5)
+        self.assertEqual(result["files"], 0)
+
+    def test_viewer_invalid(self):
+        self.viewer('<script src="../PRIVATE"></script><link rel="stylesheet" href="https://example.org">')
+        result = self.cli(1, self.folder, "--viewer", "--show-paths")
+        self.assertEqual(result["examples"], [dict(issue="viewer-invalid", path="trace/index.html")])
+
+    def test_viewer_worker(self):
+        viewer = self.viewer('<script src="app.js"></script>')
+        (viewer / "app.js").write_text("app")
+        (viewer / "sw.bundle.js").unlink()
+        result = self.cli(1, self.folder, "--viewer", "--show-paths")
+        self.assertEqual(result["examples"], [dict(issue="viewer-missing", path="trace/sw.bundle.js")])
+
+    def test_legacy_snapshot(self):
+        viewer = self.viewer('<script src="app.js"></script>')
+        (viewer / "app.js").write_text("app")
+        (viewer / "snapshot.html").write_text('<script src="stall.js"></script><script src="other.js"></script>')
+        result = self.cli(1, self.folder, "--viewer", "--show-paths")
+        self.assertEqual(result["examples"], [dict(issue="viewer-missing", path="trace/other.js")])
+
+    def test_viewer_missing_script(self):
+        self.viewer("<html>incomplete</html>")
+        self.assertEqual(self.cli(1, self.folder, "--viewer")["issues"], {"viewer-invalid": 1})
+
     def test_retries(self):
         results = [dict(status=s, attachments=[]) for s in
                    ("failed", "passed", "skipped", "timedOut", "interrupted")]
