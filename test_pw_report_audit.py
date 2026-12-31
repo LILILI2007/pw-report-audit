@@ -85,6 +85,40 @@ class ReportTests(unittest.TestCase):
         self.viewer("<html>incomplete</html>")
         self.assertEqual(self.cli(1, self.folder, "--viewer")["issues"], {"viewer-invalid": 1})
 
+    def response_trace(self, content, body=None, events=True):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            if events:
+                z.writestr("0.trace", json.dumps(dict(type="before")))
+            event = dict(type="resource-snapshot", snapshot=dict(response=dict(content=content)))
+            z.writestr("0.network", json.dumps(event))
+            if body is not None:
+                z.writestr("resources/test", body)
+        return data.getvalue()
+
+    def test_response_missing(self):
+        for ref in [dict(_sha1="test"), dict(_file="resources/test")]:
+            raw = self.response_trace(ref)
+            self.assertIsNone(audit.trace_issue(raw))
+            self.assertEqual(audit.trace_issue(raw, response_files=True), "missing-response-file")
+            self.assertIsNone(audit.trace_issue(self.response_trace(ref, b"x"), response_files=True))
+
+    def test_response_size(self):
+        for size, expected in [(0, None), (-1, None), (4, "missing-response-file")]:
+            data = self.response_trace(dict(_sha1="test", size=size), b"")
+            self.assertEqual(audit.trace_issue(data, response_files=True), expected)
+
+    def test_network_only(self):
+        data = self.response_trace({}, events=False)
+        self.assertEqual(audit.trace_issue(data, response_files=True), "no-trace-events")
+        self.assertIsNone(audit.trace_issue(self.response_trace({"text": "inline"}), response_files=True))
+
+    def test_response_bad_reference(self):
+        for ref in [dict(_sha1="../x"), dict(_file="a", _sha1="b"), dict(_file=None),
+                    dict(_sha1="test", size="unknown")]:
+            with self.assertRaises(ValueError):
+                audit.trace_issue(self.response_trace(ref), response_files=True)
+
     def test_retries(self):
         results = [dict(status=s, attachments=[]) for s in
                    ("failed", "passed", "skipped", "timedOut", "interrupted")]

@@ -138,6 +138,25 @@ also catch failed attempts with no trace reference.
   plus sha1) and 1.66.1 (file). This checks ZIP metadata only. It does
   not decode images, check every page has frames or verify continuity.
 
+## Check recorded response files
+
+```sh
+python pw_report_audit.py report.zip --response-files
+```
+
+This includes --traces and reads the .network event streams within the
+same combined 64 MiB limit. For resource-snapshot events it checks explicit
+response.content references (_sha1 under resources/ or a direct _file).
+A missing-response-file means a referenced member is absent, is not a
+regular file or is empty despite a declared positive size. Compare with
+the original trace before sharing a repackaged archive. Check the viewer
+separately if the file exists but the response still fails to display.
+
+Network activity is optional. Inline responses and responses without file
+references are skipped. The check uses member metadata and does not read
+response bodies, print URLs or compare encoded lengths. Each trace reports
+one issue at a time. Frame findings take precedence over missing responses.
+
 ## Check a bundled trace viewer
 
 A trace ZIP can be intact while the report is missing the JavaScript

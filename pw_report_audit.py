@@ -158,7 +158,7 @@ def zipped_files(path, prefix):
     return html, lookup
 
 
-def frame_present(event, index):
+def resource_present(event, index, allow_empty=False):
     if "file" in event:
         key = event["file"]
     else:
@@ -169,17 +169,36 @@ def frame_present(event, index):
     ensure(all(part not in ("", ".", "..") for part in key.split("/")))
     ensure(not any(c in key for c in "\0\\:"))
     info = index.get(key)
-    return bool(info and info.orig_filename == key and plain(info) and info.file_size)
+    return bool(info and info.orig_filename == key and plain(info) and (allow_empty or info.file_size))
 
 
-def trace_issue(data, require_frames=False):
+def response_present(event, index):
+    snapshot = event.get("snapshot")
+    ensure(isinstance(snapshot, dict))
+    response = snapshot.get("response", {})
+    ensure(isinstance(response, dict))
+    content = response.get("content", {})
+    ensure(isinstance(content, dict))
+    refs = {key: content["_" + key] for key in ("file", "sha1") if "_" + key in content}
+    if not refs:
+        return True
+    ensure(len(refs) == 1)
+    size = content.get("size", -1)
+    ensure(type(size) is int and size >= -1)
+    return resource_present(refs, index, allow_empty=size <= 0)
+
+
+def trace_issue(data, require_frames=False, response_files=False):
     """Read only event streams inside a bounded in-memory archive."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         index = unique(archive)
         streams = [entry for name, entry in index.items() if name.endswith(".trace")]
+        if response_files:
+            streams.extend(entry for name, entry in index.items() if name.endswith(".network"))
         if sum(entry.file_size for entry in streams) > LIMIT:
             return "trace-limit"
         events = False
+        missing_response = False
         frames = False
         missing = False
         for entry in streams:
@@ -190,32 +209,38 @@ def trace_issue(data, require_frames=False):
                         continue
                     event = json.loads(line.decode("utf-8"))
                     ensure(isinstance(event, dict) and isinstance(event.get("type"), str))
+                    if entry.filename.endswith(".network"):
+                        if event["type"] == "resource-snapshot" and not response_present(event, index):
+                            missing_response = True
+                        continue
                     if event["type"] and event["type"] != "context-options":
                         events = True
                     if require_frames and event["type"] == "screencast-frame":
                         frames = True
-                        if not frame_present(event, index):
+                        if not resource_present(event, index):
                             missing = True
         if not events:
             return "no-trace-events"
         if require_frames and not frames:
             return "no-trace-frames"
-        return "missing-trace-frame" if missing else None
+        if missing:
+            return "missing-trace-frame"
+        return "missing-response-file" if missing_response else None
 
 
-def check_trace(path, prefix, name, archive, require_frames=False):
+def check_trace(path, prefix, name, archive, require_frames=False, response_files=False):
     try:
         if archive is None:
             target = path / name
             if target.stat().st_size > LIMIT:
                 return "trace-limit"
             with target.open("rb") as stream:
-                return trace_issue(read_limited(stream), require_frames)
+                return trace_issue(read_limited(stream), require_frames, response_files)
         member = archive.getinfo(prefix + name)
         if member.file_size > LIMIT:
             return "trace-limit"
         with archive.open(member) as stream:
-            return trace_issue(read_limited(stream), require_frames)
+            return trace_issue(read_limited(stream), require_frames, response_files)
     except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile,
             OverflowError, zlib.error):
         return "invalid-trace"
@@ -291,8 +316,9 @@ def check_viewer(result, lookup, path, prefix, archive, show_paths):
         present(name)
 
 
-def audit(path, prefix="", show_paths=False, traces=False, required=(), require_frames=False, viewer=False):
-    traces = traces or require_frames
+def audit(path, prefix="", show_paths=False, traces=False, required=(), require_frames=False,
+          viewer=False, response_files=False):
+    traces = traces or require_frames or response_files
     ensure(not prefix or (prefix.endswith("/") and safe_path(prefix[:-1])))
     if path.is_dir():
         ensure(not prefix)
@@ -303,13 +329,14 @@ def audit(path, prefix="", show_paths=False, traces=False, required=(), require_
         archive = None
         if (traces or viewer) and not path.is_dir():
             archive = stack.enter_context(zipfile.ZipFile(path))
-        result = inspect_results(html, lookup, path, prefix, show_paths, traces, archive, required, require_frames)
+        result = inspect_results(html, lookup, path, prefix, show_paths, traces, archive,
+                                 required, require_frames, response_files)
         if viewer:
             check_viewer(result, lookup, path, prefix, archive, show_paths)
         return result
 
 
-def inspect_results(html, lookup, path, prefix, show_paths, traces, archive, required, require_frames):
+def inspect_results(html, lookup, path, prefix, show_paths, traces, archive, required, require_frames, response_files):
     counts = collections.Counter()
     checked = {}
     examples = []
@@ -330,7 +357,7 @@ def inspect_results(html, lookup, path, prefix, show_paths, traces, archive, req
         issue = checked[name]
         if traces and is_trace and not issue:
             if name not in trace_results:
-                trace_results[name] = check_trace(path, prefix, name, archive, require_frames)
+                trace_results[name] = check_trace(path, prefix, name, archive, require_frames, response_files)
             issue = trace_results[name]
         if issue:
             counts[issue] += 1
@@ -355,6 +382,8 @@ def main():
     parser.add_argument("--show-paths", action="store_true", help="include local paths in examples")
     parser.add_argument("--require-frames", action="store_true",
                         help="include --traces and require screencast frames with files per attached trace")
+    parser.add_argument("--response-files", action="store_true",
+                        help="include --traces and check files referenced by network responses")
     parser.add_argument("--viewer", action="store_true",
                         help="check the packaged trace viewer pages and direct local dependencies")
     parser.add_argument("--traces", action="store_true", help="check attached trace ZIP event streams")
@@ -363,7 +392,7 @@ def main():
     args = parser.parse_args()
     try:
         result = audit(args.source, args.prefix, args.show_paths, args.traces,
-                       set(args.require_on_failure), args.require_frames, args.viewer)
+                       set(args.require_on_failure), args.require_frames, args.viewer, args.response_files)
     except (OSError, ValueError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile,
             OverflowError, zlib.error):
         print("Cannot inspect report. Check index.html, ZIP prefix, format and limits.", file=sys.stderr)
